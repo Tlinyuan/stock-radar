@@ -39,6 +39,8 @@
   .price-big.warn { background:#ffece8; border-radius:4px; padding:0 4px; }
   .rr-text { font-size:15px; font-weight:700; color:#1664ff; }
   .rr-bad { color:#f53f3f; }
+  .box-item { background:#fafafa; border:1px solid #f2f3f5; border-radius:8px; padding:8px; margin-bottom:8px; position:relative; }
+  .box-item.hot { border-color:#f53f3f; background:#fff7f5; }
   .input-line { display:flex; gap:6px; align-items:center; margin-top:6px; flex-wrap:wrap; }
   .input-line input { flex:1; min-width:0; border:1px solid #d9d9d9; border-radius:6px; padding:7px 8px; font-size:14px; background:#fff; }
   .input-line input.small { width:80px; flex:none; }
@@ -48,10 +50,6 @@
   .edit-line input { width:80px; border:1px solid #d9d9d9; border-radius:6px; padding:6px 8px; font-size:14px; background:#fff; }
   .edit-line input.timeInput { width:132px; }
   .edit-line input.priceInput { width:88px; }
-  .history { margin-top:8px; border-top:1px dashed #e5e6eb; padding-top:6px; }
-  .history summary { cursor:pointer; color:#1f2329; font-size:13px; font-weight:700; }
-  .history-item { font-size:12px; color:#4e5969; padding:6px 0; border-bottom:1px dashed #f2f3f5; display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .history-item .price-old { color:#4e5969; }
   .sub-block { margin-top:10px; padding-top:8px; border-top:1px dashed #e5e6eb; }
   .sub-title { font-size:13px; font-weight:700; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; }
   .empty { text-align:center; color:#86909c; padding:30px 10px; font-size:14px; }
@@ -82,12 +80,12 @@
 <div id="pageDetail" class="page hidden"></div>
 
 <div id="pageListToday" class="page hidden">
-  <div class="notice">今日清单：只列当前生效箱体和当前生效趋势线。箱体压力预警=上沿下方2%内；箱体支撑预警=下沿上方2%内。</div>
+  <div class="notice">今日清单：显示当前所有生效的箱体与趋势线。箱体压力=上沿下方2%；箱体支撑=下沿上方2%；支撑线买点=线上方2%；压力线卖点=线下方2%。</div>
   <div id="todayList"></div>
 </div>
 
 <div id="pageBackup" class="page hidden">
-  <div class="notice">备份包含股票名称、各级别当前/历史箱体和趋势线，不含底仓和做T数量。导出后复制到备忘录；导入时粘贴文本。</div>
+  <div class="notice">备份包含股票名称、各级别所有箱体和支撑/压力趋势线。导出后复制到备忘录；导入时粘贴文本。</div>
   <div class="card">
     <div class="row between" style="margin-bottom:8px;">
       <strong>备份文本</strong>
@@ -112,15 +110,15 @@
   'use strict';
 
   var PERIODS = ['20', '60', '180', '540'];
-  var STORAGE_KEY = 'stock_box_radar_v11'; // 版本号升级
+  var STORAGE_KEY = 'stock_box_radar_v12'; // 最新版本，支持多箱体和双趋势线
   
   function loadState(){
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
       if (raw) return migrate(JSON.parse(raw));
       
-      // 自动找回旧数据
-      var oldKeys = ['stock_box_radar_v10', 'stock_box_radar_v9', 'stock_box_radar_v8', 'stock_box_radar_v7', 'stock_box_radar_v6', 'stock_box_radar_v5'];
+      // 自动找回并升级旧版数据
+      var oldKeys = ['stock_box_radar_v11', 'stock_box_radar_v10', 'stock_box_radar_v9', 'stock_box_radar_v8', 'stock_box_radar_v7', 'stock_box_radar_v6', 'stock_box_radar_v5'];
       for (var i=0; i<oldKeys.length; i++) {
         var oldRaw = localStorage.getItem(oldKeys[i]);
         if (oldRaw) {
@@ -141,21 +139,28 @@
     st.stocks.forEach(function(s){
       if (!s.periods) s.periods = {};
       PERIODS.forEach(function(p){
-        if (!s.periods[p]) s.periods[p] = { current: null, history: [], trendCurrent: null, trendHistory: [] };
-        if (!s.periods[p].history) s.periods[p].history = [];
-        if (!s.periods[p].trendHistory) s.periods[p].trendHistory = [];
-        s.periods[p].history.forEach(function(h, i){
-          if (!h.id) h.id = p + '_' + i + '_' + (h.setTime || '') + '_' + Math.random().toString(36).slice(2, 7);
-        });
-        if (s.periods[p].current && !s.periods[p].current.id) {
-          s.periods[p].current.id = 'cur_' + p + '_' + Math.random().toString(36).slice(2, 7);
+        var old = s.periods[p] || {};
+        var newP = {
+          boxes: [], // 支持多个生效箱体
+          trendSupport: null, // 独立支撑线
+          trendPressure: null // 独立压力线
+        };
+        
+        // 迁移旧版箱体
+        if (old.current) newP.boxes.push(old.current);
+        if (old.history) old.history.forEach(function(h){ newP.boxes.push(h); });
+        // 兼容旧版 trends
+        if (old.trendCurrent) {
+          if (old.trendCurrent.mode === 'support') newP.trendSupport = old.trendCurrent;
+          else newP.trendPressure = old.trendCurrent;
         }
-        s.periods[p].trendHistory.forEach(function(h, i){
-          if (!h.id) h.id = 't_' + p + '_' + i + '_' + Math.random().toString(36).slice(2, 7);
-        });
-        if (s.periods[p].trendCurrent && !s.periods[p].trendCurrent.id) {
-          s.periods[p].trendCurrent.id = 'tcur_' + p + '_' + Math.random().toString(36).slice(2, 7);
+        if (old.trendHistory) {
+           old.trendHistory.forEach(function(h){ 
+             if(h.mode==='support' && !newP.trendSupport) newP.trendSupport = h; 
+             else if(h.mode==='pressure' && !newP.trendPressure) newP.trendPressure = h;
+           });
         }
+        s.periods[p] = newP;
       });
     });
     return st;
@@ -179,9 +184,8 @@
   function findStock(code){ return state.stocks.find(function(s){ return s.code === code; }); }
   function ensurePeriod(stock, p){
     if (!stock.periods) stock.periods = {};
-    if (!stock.periods[p]) stock.periods[p] = { current: null, history: [], trendCurrent: null, trendHistory: [] };
-    if (!stock.periods[p].history) stock.periods[p].history = [];
-    if (!stock.periods[p].trendHistory) stock.periods[p].trendHistory = [];
+    if (!stock.periods[p]) stock.periods[p] = { boxes: [], trendSupport: null, trendPressure: null };
+    if (!stock.periods[p].boxes) stock.periods[p].boxes = [];
     return stock.periods[p];
   }
   function addStock(code){
@@ -190,7 +194,7 @@
     if (state.stocks.length >= 10) { alert('最多10只'); return; }
     if (findStock(code)) { alert('已在自选中'); return; }
     var s = { code: code, name: code, baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
-    PERIODS.forEach(function(p){ s.periods[p] = { current: null, history: [], trendCurrent: null, trendHistory: [] }; });
+    PERIODS.forEach(function(p){ s.periods[p] = { boxes: [], trendSupport: null, trendPressure: null }; });
     state.stocks.push(s);
     saveState();
     renderList();
@@ -272,40 +276,42 @@
     var slope = (p2 - p1) / (t2 - t1);
     return p1 + slope * (atTime - t1);
   }
-  function trendDistInfo(s, p){
+  
+  // 趋势线预警计算
+  function trendDistInfo(s, p, type) {
     var period = s.periods && s.periods[p];
-    if (!period || !period.trendCurrent) return null;
+    if (!period) return null;
+    var tr = type === 'support' ? period.trendSupport : period.trendPressure;
+    if (!tr) return null;
+    
     var price = priceOf(s);
     if (price == null || isNaN(price)) return null;
-    var line = trendLinePrice(period.trendCurrent, Date.now());
+    var line = trendLinePrice(tr, Date.now());
     if (isNaN(line)) return null;
     var d = (price - line) / line * 100;
-    var nearBelow = price <= line && price >= line * 0.98;
-    var nearAbove = price >= line && price <= line * 1.02;
-    var mode = period.trendCurrent.mode || 'pressure';
-    var near = mode === 'pressure' ? nearBelow : nearAbove;
-    return { price: price, line: line, d: d, near: near, mode: mode, hot: near };
+    
+    var near = false;
+    if (type === 'support') {
+      // 支撑线，买点，线上方 0~2% 提醒
+      near = price >= line && price <= line * 1.02;
+    } else {
+      // 压力线，卖点，线下方 0~2% 提醒
+      near = price <= line && price >= line * 0.98;
+    }
+    
+    return { price: price, line: line, d: d, near: near, type: type, hot: near };
   }
 
-  // 【最新需求】：止损价改为 下沿 * 0.97
+  // 箱体盈亏比计算（下沿*0.97止损）
   function getStaticRR(upper, lower) {
     var u = parseFloat(upper);
     var l = parseFloat(lower);
     if (isNaN(u) || isNaN(l) || l <= 0 || u <= l) return null;
-    
-    // 1. 止损价 = 下沿 * 0.97
     var stopPriceVal = l * 0.97;
-    // 2. 盈利空间 = 上沿 - 下沿
     var profitSpace = u - l;
-    // 3. 亏损空间 = 下沿 - 止损价
     var lossSpace = l - stopPriceVal;
-    
-    // 4. 盈亏比 = 盈利空间 / 亏损空间
     var rr = profitSpace / lossSpace;
-    
-    // 盈亏比小于 2 标红
     var rrBad = rr < 2;
-    
     return { 
       text: rr.toFixed(2) + ' : 1', 
       isBad: rrBad, 
@@ -315,31 +321,23 @@
     };
   }
 
-  function distInfo(s, p){
-    var period = s.periods && s.periods[p];
-    if (!period || !period.current) return null;
-    
-    var up = parseFloat(period.current.upper);
-    var low = parseFloat(period.current.lower);
-    if (isNaN(up) || isNaN(low)) return null;
-
-    var rrInfo = getStaticRR(up, low);
-
+  // 所有箱体的距离预警
+  function boxDistInfo(s, p, box) {
     var price = priceOf(s);
-    if (price == null || isNaN(price)) {
-        return { up: up, low: low, hasPrice: false, rrInfo: rrInfo, hot: false };
-    }
-
+    if (price == null || isNaN(price)) return null;
+    var up = parseFloat(box.upper);
+    var low = parseFloat(box.lower);
+    if (isNaN(up) || isNaN(low)) return null;
+    
     var dUp = (price - up) / up * 100;
     var dLow = (price - low) / low * 100;
     var nearUp = price <= up && price >= up * 0.98;
     var nearLow = price >= low && price <= low * 1.02;
-
+    
     return { 
         price: price, up: up, low: low, 
         dUp: dUp, dLow: dLow, nearUp: nearUp, nearLow: nearLow, 
-        hot: nearUp || nearLow, 
-        hasPrice: true, rrInfo: rrInfo 
+        hot: nearUp || nearLow 
     };
   }
 
@@ -377,39 +375,6 @@
     renderList();
   }
 
-  function useHistoryBox(s, p, histId){
-    var period = ensurePeriod(s, p);
-    var idx = -1;
-    for (var i=0; i<period.history.length; i++) {
-      if (period.history[i].id === histId) { idx = i; break; }
-    }
-    if (idx < 0) return;
-    var h = period.history[idx];
-    var t = nowStr();
-    if (period.current) {
-      period.history.push({ id: uid('h'), upper: period.current.upper, lower: period.current.lower, setTime: period.current.setTime, replaceTime: t });
-    }
-    period.history.splice(idx, 1);
-    period.current = { id: uid('cur'), upper: h.upper, lower: h.lower, setTime: h.setTime };
-    saveState(); renderDetail();
-  }
-  function useHistoryTrend(s, p, histId){
-    var period = ensurePeriod(s, p);
-    var idx = -1;
-    for (var i=0; i<period.trendHistory.length; i++) {
-      if (period.trendHistory[i].id === histId) { idx = i; break; }
-    }
-    if (idx < 0) return;
-    var h = period.trendHistory[idx];
-    var t = nowStr();
-    if (period.trendCurrent) {
-      period.trendHistory.push({ id: uid('t'), startTime: period.trendCurrent.startTime, startPrice: period.trendCurrent.startPrice, endTime: period.trendCurrent.endTime, endPrice: period.trendCurrent.endPrice, mode: period.trendCurrent.mode, setTime: period.trendCurrent.setTime, replaceTime: t });
-    }
-    period.trendHistory.splice(idx, 1);
-    period.trendCurrent = { id: uid('tcur'), startTime: h.startTime, startPrice: h.startPrice, endTime: h.endTime, endPrice: h.endPrice, mode: h.mode, setTime: h.setTime };
-    saveState(); renderDetail();
-  }
-
   function renderDetail(){
     var s = findStock(currentStockCode); if (!s) { closeDetail(); return; }
     var box = document.getElementById('pageDetail');
@@ -425,119 +390,96 @@
 
     PERIODS.forEach(function(p){
       var period = ensurePeriod(s, p);
-      var info = distInfo(s, p);
-      var tinfo = trendDistInfo(s, p);
-      var hot = (info && info.hot) || (tinfo && tinfo.hot);
-      html += '<div class="period-card '+(hot?'hot':'')+'">';
-      html += '<div class="period-title"><strong>'+p+'分钟</strong>'+(hot?'<span class="tag hot">进入预警区</span>':'<span class="tag">'+(period.current||period.trendCurrent?'生效中':'未设置')+'</span>')+'</div>';
-
-      // 箱体区
-      html += '<div class="sub-title">水平箱体</div>';
-      if (period.current) {
-        html += '<div class="kv"><span>当前上沿（压力）</span><span class="price-big '+(info&&info.nearUp?'warn':'')+'">'+period.current.upper+'</span></div>';
-        html += '<div class="kv"><span>当前下沿（支撑）</span><span class="price-big '+(info&&info.nearLow?'warn':'')+'">'+period.current.lower+'</span></div>';
-        
-        if (info && info.rrInfo) {
-          html += '<div class="kv" style="margin-top:4px; padding-top:6px; border-top:1px dashed #f2f3f5;">' +
-                  '<span>止损价 (下沿×0.97)</span>' +
-                  '<span class="muted">'+info.rrInfo.stopPriceStr+'</span>' +
-                  '</div>';
-          html += '<div class="kv">' +
-                  '<span>盈亏比计算</span>' +
-                  '<span class="muted">盈利'+info.rrInfo.profitSpaceStr+' / 亏损'+info.rrInfo.lossSpaceStr+'</span>' +
-                  '</div>';
-          html += '<div class="kv">' +
-                  '<span>箱体盈亏比</span>' +
-                  '<span class="rr-text '+(info.rrInfo.isBad?'rr-bad':'')+'">'+info.rrInfo.text+'</span>' +
-                  '</div>';
-        }
-        
-        html += '<div class="kv"><span>框定时间</span><span>'+period.current.setTime+'</span></div>';
-        
-        if (info && info.hasPrice) {
-          html += '<div class="kv"><span>距上沿</span><span class="price-big">'+(info.dUp>=0?'+':'')+info.dUp.toFixed(2)+'%'+(info.nearUp?' ⚠️ 压力预警':'')+'</span></div>';
-          html += '<div class="kv"><span>距下沿</span><span class="price-big">'+(info.dLow>=0?'+':'')+info.dLow.toFixed(2)+'%'+(info.nearLow?' ⚠️ 支撑预警':'')+'</span></div>';
-          html += '<div class="muted">压力预警区：上沿下方2%内；支撑预警区：下沿上方2%内</div>';
-        } else {
-          html += '<div class="muted">刷新行情或手动输入现价后计算距离</div>';
-        }
-        
-        html += '<div style="margin-top:8px;"><button class="btn small-btn" data-edit="'+p+'">修改当前箱体</button></div>';
-        html += '<div class="edit-line hidden" id="edit-'+p+'">' +
-          '<input class="editUp" inputmode="decimal" value="'+escapeAttr(period.current.upper)+'">' +
-          '<span class="muted">/</span>' +
-          '<input class="editLow" inputmode="decimal" value="'+escapeAttr(period.current.lower)+'">' +
-          '<button class="btn primary small-btn btnSaveEdit" data-edit-save="'+p+'">保存修改</button>' +
-          '<button class="btn plain small-btn btnCancelEdit" data-edit-cancel="'+p+'">取消</button>' +
-          '</div>';
-      } else {
-        html += '<div class="muted">暂未设置当前箱体</div>';
-      }
-      html += '<div class="input-line"><span class="muted">新箱体上沿</span><input class="small upInput" inputmode="decimal" placeholder="上沿价"><span class="muted">下沿</span><input class="small lowInput" inputmode="decimal" placeholder="下沿价"><button class="btn primary btnSetBox" data-period="'+p+'">设为当前箱体</button></div>';
+      var isHot = false;
       
-      if (period.history && period.history.length) {
-        html += '<details class="history" open><summary>历史箱体（'+period.history.length+'）</summary>';
-        period.history.slice().reverse().forEach(function(h){
-          var histRR = getStaticRR(h.upper, h.lower);
-          var histRRHtml = histRR ? '<br><span class="rr-text '+(histRR.isBad?'rr-bad':'')+'" style="font-size:12px;">盈亏比 '+histRR.text+'</span>' : '';
-          
-          html += '<div class="history-item">' +
-            '<div>上沿 <span class="price-old">'+h.upper+'</span> / 下沿 <span class="price-old">'+h.lower+'</span>'+histRRHtml+'<br>框定 '+h.setTime+' / 替换 '+h.replaceTime+'</div>' +
-            '<button class="btn plain small-btn btnUseHist" data-hist-id="'+h.id+'" data-period="'+p+'">沿用此箱体</button>' +
-            '</div>';
-        });
-        html += '</details>';
-      }
+      // 检查当前周期有没有触发预警的
+      if (period.trendSupport) { var ti = trendDistInfo(s, p, 'support'); if (ti && ti.hot) isHot = true; }
+      if (period.trendPressure) { var ti2 = trendDistInfo(s, p, 'pressure'); if (ti2 && ti2.hot) isHot = true; }
+      period.boxes.forEach(function(b){ var bi = boxDistInfo(s, p, b); if (bi && bi.hot) isHot = true; });
 
-      // 趋势线区
-      html += '<div class="sub-block"><div class="sub-title">倾斜趋势线 <span class="muted" style="font-weight:400;">时间格式：20251105 10:45</span></div>';
-      if (period.trendCurrent) {
-        var tr = period.trendCurrent;
-        var modeLabel = tr.mode === 'support' ? '支撑线' : '压力线';
-        html += '<div class="kv"><span>类型</span><span class="price-big">'+modeLabel+'</span></div>';
-        html += '<div class="kv"><span>起点</span><span>'+tr.startTime+' / '+tr.startPrice+'</span></div>';
-        html += '<div class="kv"><span>终点</span><span>'+tr.endTime+' / '+tr.endPrice+'</span></div>';
-        html += '<div class="kv"><span>框定时间</span><span>'+tr.setTime+'</span></div>';
-        if (tinfo) {
-          html += '<div class="kv"><span>当前线价</span><span class="price-big '+(tinfo.near?'warn':'')+'">'+tinfo.line.toFixed(2)+'</span></div>';
-          html += '<div class="kv"><span>现价距线</span><span class="price-big">'+(tinfo.d>=0?'+':'')+tinfo.d.toFixed(2)+'%'+(tinfo.near?' ⚠️ 趋势预警':'')+'</span></div>';
-        } else {
-          html += '<div class="muted">时间或价格无效，无法计算线价</div>';
-        }
-        html += '<div style="margin-top:8px;"><button class="btn small-btn" data-trend-edit="'+p+'">修改当前趋势线</button></div>';
-        html += '<div class="edit-line hidden" id="trend-edit-'+p+'">' +
-          '<input class="tStartTime timeInput" placeholder="20251105 10:45" value="'+escapeAttr(tr.startTime)+'">' +
-          '<input class="tStartPrice priceInput" inputmode="decimal" placeholder="起点价" value="'+escapeAttr(tr.startPrice)+'">' +
-          '<input class="tEndTime timeInput" placeholder="20251105 14:00" value="'+escapeAttr(tr.endTime)+'">' +
-          '<input class="tEndPrice priceInput" inputmode="decimal" placeholder="终点价" value="'+escapeAttr(tr.endPrice)+'">' +
-          '<select class="tMode"><option value="pressure"'+(tr.mode==='pressure'?' selected':'')+'>压力线</option><option value="support"'+(tr.mode==='support'?' selected':'')+'>支撑线</option></select>' +
-          '<button class="btn primary small-btn btnSaveTrendEdit" data-trend-save="'+p+'">保存修改</button>' +
-          '<button class="btn plain small-btn btnCancelTrendEdit" data-trend-cancel="'+p+'">取消</button>' +
-          '</div>';
+      html += '<div class="period-card '+(isHot?'hot':'')+'">';
+      html += '<div class="period-title"><strong>'+p+'分钟</strong>'+(isHot?'<span class="tag hot">进入预警区</span>':'<span class="tag">'+(period.boxes.length||period.trendSupport||period.trendPressure?'生效中':'未设置')+'</span>')+'</div>';
+
+      // === 箱体区 ===
+      html += '<div class="sub-title">水平箱体（可建多个）</div>';
+      if (period.boxes.length > 0) {
+        period.boxes.forEach(function(b, idx){
+          var info = boxDistInfo(s, p, b);
+          var rrInfo = getStaticRR(b.upper, b.lower);
+          html += '<div class="box-item '+(info&&info.hot?'hot':'')+'">';
+          html += '<div class="row between"><strong>箱体 '+(idx+1)+'</strong><button class="btn danger small-btn btnDelBox" data-box-id="'+b.id+'">删除</button></div>';
+          html += '<div class="kv"><span>上沿 / 下沿</span><span class="price-big '+(info&&info.nearUp?'warn':'')+'">'+b.upper+'</span> / <span class="price-big '+(info&&info.nearLow?'warn':'')+'">'+b.lower+'</span></div>';
+          
+          if (rrInfo) {
+            html += '<div class="kv"><span>盈亏比 (止损'+rrInfo.stopPriceStr+')</span><span class="rr-text '+(rrInfo.isBad?'rr-bad':'')+'">'+rrInfo.text+'</span></div>';
+          }
+          
+          if (info) {
+            html += '<div class="kv"><span>距上沿 / 距下沿</span><span class="price-big">'+(info.dUp>=0?'+':'')+info.dUp.toFixed(2)+'% / '+(info.dLow>=0?'+':'')+info.dLow.toFixed(2)+'%</span></div>';
+            if (info.nearUp) html += '<div><span class="tag hot">压力预警</span></div>';
+            if (info.nearLow) html += '<div><span class="tag hot">支撑预警</span></div>';
+          } else {
+            html += '<div class="muted">刷新行情或手动输入现价后计算距离</div>';
+          }
+          html += '<div class="muted">框定 '+b.setTime+'</div>';
+          html += '</div>';
+        });
       } else {
-        html += '<div class="muted">暂未设置当前趋势线</div>';
+        html += '<div class="muted" style="margin-bottom:8px;">暂未设置箱体</div>';
+      }
+      html += '<div class="input-line"><span class="muted">新箱体上沿</span><input class="small upInput" inputmode="decimal" placeholder="上沿价"><span class="muted">下沿</span><input class="small lowInput" inputmode="decimal" placeholder="下沿价"><button class="btn primary btnAddBox" data-period="'+p+'">新建箱体</button></div>';
+
+      // === 支撑线区 ===
+      html += '<div class="sub-block"><div class="sub-title" style="color:#00b42a;">↗ 支撑趋势线 (找买点)</div>';
+      if (period.trendSupport) {
+        var trS = period.trendSupport;
+        var tinfoS = trendDistInfo(s, p, 'support');
+        html += '<div class="box-item '+(tinfoS&&tinfoS.hot?'hot':'')+'">';
+        html += '<div class="row between"><strong>当前支撑线</strong><button class="btn danger small-btn btnDelTrend" data-type="support" data-period="'+p+'">删除</button></div>';
+        html += '<div class="kv"><span>起点 / 终点</span><span>'+trS.startTime+' / '+trS.endTime+'</span></div>';
+        if (tinfoS) {
+          html += '<div class="kv"><span>当前线价 / 距线</span><span class="price-big">'+tinfoS.line.toFixed(2)+' / '+(tinfoS.d>=0?'+':'')+tinfoS.d.toFixed(2)+'%</span></div>';
+          if (tinfoS.hot) html += '<div><span class="tag hot">⚠️ 买点提醒：逼近支撑线</span></div>';
+        }
+        html += '</div>';
+      } else {
+        html += '<div class="muted" style="margin-bottom:8px;">暂未设置支撑线</div>';
       }
       html += '<div class="input-line">' +
-        '<input class="tStartTime timeInput" placeholder="20251105 10:45">' +
+        '<input class="tStartTime timeInput" placeholder="起点 20251105 10:45">' +
         '<input class="tStartPrice priceInput" inputmode="decimal" placeholder="起点价">' +
-        '<input class="tEndTime timeInput" placeholder="20251105 14:00">' +
+        '<input class="tEndTime timeInput" placeholder="终点 20251105 14:00">' +
         '<input class="tEndPrice priceInput" inputmode="decimal" placeholder="终点价">' +
-        '<select class="tMode"><option value="pressure">压力线</option><option value="support">支撑线</option></select>' +
-        '<button class="btn primary btnSetTrend" data-period="'+p+'">设为当前趋势线</button>' +
+        '<button class="btn primary btnSetTrend" data-period="'+p+'" data-type="support" style="background:#00b42a;">设为支撑线</button>' +
         '</div>';
-      if (period.trendHistory && period.trendHistory.length) {
-        html += '<details class="history" open><summary>历史趋势线（'+period.trendHistory.length+'）</summary>';
-        period.trendHistory.slice().reverse().forEach(function(h){
-          html += '<div class="history-item">' +
-            '<div>'+(h.mode==='support'?'支撑线':'压力线')+'<br>起点 '+h.startTime+' / '+h.startPrice+'<br>终点 '+h.endTime+' / '+h.endPrice+'<br>框定 '+h.setTime+' / 替换 '+h.replaceTime+'</div>' +
-            '<button class="btn plain small-btn btnUseTrendHist" data-hist-id="'+h.id+'" data-period="'+p+'">沿用此趋势线</button>' +
-            '</div>';
-        });
-        html += '</details>';
-      }
       html += '</div>';
 
+      // === 压力线区 ===
+      html += '<div class="sub-block"><div class="sub-title" style="color:#f53f3f;">↘ 压力趋势线 (找卖点)</div>';
+      if (period.trendPressure) {
+        var trP = period.trendPressure;
+        var tinfoP = trendDistInfo(s, p, 'pressure');
+        html += '<div class="box-item '+(tinfoP&&tinfoP.hot?'hot':'')+'">';
+        html += '<div class="row between"><strong>当前压力线</strong><button class="btn danger small-btn btnDelTrend" data-type="pressure" data-period="'+p+'">删除</button></div>';
+        html += '<div class="kv"><span>起点 / 终点</span><span>'+trP.startTime+' / '+trP.endTime+'</span></div>';
+        if (tinfoP) {
+          html += '<div class="kv"><span>当前线价 / 距线</span><span class="price-big">'+tinfoP.line.toFixed(2)+' / '+(tinfoP.d>=0?'+':'')+tinfoP.d.toFixed(2)+'%</span></div>';
+          if (tinfoP.hot) html += '<div><span class="tag hot">⚠️ 卖点提醒：逼近压力线</span></div>';
+        }
+        html += '</div>';
+      } else {
+        html += '<div class="muted" style="margin-bottom:8px;">暂未设置压力线</div>';
+      }
+      html += '<div class="input-line">' +
+        '<input class="tStartTime timeInput" placeholder="起点 20251105 10:45">' +
+        '<input class="tStartPrice priceInput" inputmode="decimal" placeholder="起点价">' +
+        '<input class="tEndTime timeInput" placeholder="终点 20251105 14:00">' +
+        '<input class="tEndPrice priceInput" inputmode="decimal" placeholder="终点价">' +
+        '<button class="btn primary btnSetTrend" data-period="'+p+'" data-type="pressure" style="background:#f53f3f;">设为压力线</button>' +
+        '</div>';
       html += '</div>';
+
+      html += '</div>'; // end period card
     });
     box.innerHTML = html;
 
@@ -550,7 +492,9 @@
       s.manualPrice = v === '' ? null : v;
       saveState(); renderDetail();
     };
-    box.querySelectorAll('.btnSetBox').forEach(function(btn){
+    
+    // 新建箱体
+    box.querySelectorAll('.btnAddBox').forEach(function(btn){
       btn.onclick = function(){
         var p = btn.dataset.period;
         var card = btn.closest('.period-card');
@@ -559,114 +503,57 @@
         if (!up || !low || isNaN(parseFloat(up)) || isNaN(parseFloat(low))) { alert('请输入有效的上沿和下沿价格'); return; }
         if (parseFloat(up) <= parseFloat(low)) { alert('上沿必须大于下沿'); return; }
         var period = ensurePeriod(s, p);
-        var t = nowStr();
-        if (period.current) {
-          period.history.push({ id: uid('h'), upper: period.current.upper, lower: period.current.lower, setTime: period.current.setTime, replaceTime: t });
-        }
-        period.current = { id: uid('cur'), upper: up, lower: low, setTime: t };
+        period.boxes.push({ id: uid('box'), upper: up, lower: low, setTime: nowStr() });
         saveState(); renderDetail();
       };
     });
-    box.querySelectorAll('[data-edit]').forEach(function(btn){
+    
+    // 删除箱体
+    box.querySelectorAll('.btnDelBox').forEach(function(btn){
       btn.onclick = function(){
-        var p = btn.dataset.edit;
-        var line = document.getElementById('edit-' + p);
-        if (line) line.classList.toggle('hidden');
-      };
-    });
-    box.querySelectorAll('[data-edit-cancel]').forEach(function(btn){
-      btn.onclick = function(){
-        var p = btn.dataset.editCancel;
-        var line = document.getElementById('edit-' + p);
-        if (line) line.classList.add('hidden');
-      };
-    });
-    box.querySelectorAll('[data-edit-save]').forEach(function(btn){
-      btn.onclick = function(){
-        var p = btn.dataset.editSave;
-        var line = document.getElementById('edit-' + p);
-        var up = line.querySelector('.editUp').value.trim();
-        var low = line.querySelector('.editLow').value.trim();
-        if (!up || !low || isNaN(parseFloat(up)) || isNaN(parseFloat(low))) { alert('请输入有效的上沿和下沿价格'); return; }
-        if (parseFloat(up) <= parseFloat(low)) { alert('上沿必须大于下沿'); return; }
+        if(!confirm('确定删除该箱体？')) return;
+        var p = btn.closest('.period-card').querySelector('.period-title strong').innerText.replace('分钟','');
+        var boxId = btn.dataset.boxId;
         var period = ensurePeriod(s, p);
-        if (!period.current) return;
-        period.current.upper = up;
-        period.current.lower = low;
+        period.boxes = period.boxes.filter(function(b){ return b.id !== boxId; });
         saveState(); renderDetail();
       };
     });
-    box.querySelectorAll('.btnUseHist').forEach(function(btn){
-      btn.onclick = function(){
-        var p = btn.dataset.period;
-        var histId = btn.dataset.histId;
-        useHistoryBox(s, p, histId);
-      };
-    });
+
+    // 设置趋势线
     box.querySelectorAll('.btnSetTrend').forEach(function(btn){
       btn.onclick = function(){
         var p = btn.dataset.period;
-        var trendBlock = btn.closest('.sub-block');
-        var startTime = trendBlock.querySelector('.tStartTime').value.trim();
-        var startPrice = trendBlock.querySelector('.tStartPrice').value.trim();
-        var endTime = trendBlock.querySelector('.tEndTime').value.trim();
-        var endPrice = trendBlock.querySelector('.tEndPrice').value.trim();
-        var mode = trendBlock.querySelector('.tMode').value;
+        var type = btn.dataset.type;
+        var wrap = btn.closest('.sub-block');
+        var startTime = wrap.querySelector('.tStartTime').value.trim();
+        var startPrice = wrap.querySelector('.tStartPrice').value.trim();
+        var endTime = wrap.querySelector('.tEndTime').value.trim();
+        var endPrice = wrap.querySelector('.tEndPrice').value.trim();
+        
         if (!startTime || !endTime || !startPrice || !endPrice) { alert('起点/终点时间和价格都要填'); return; }
         if (isNaN(parseCompactTime(startTime)) || isNaN(parseCompactTime(endTime))) { alert('时间格式请用 20251105 10:45'); return; }
         if (parseCompactTime(startTime) === parseCompactTime(endTime)) { alert('起点和终点时间不能相同'); return; }
         if (isNaN(parseFloat(startPrice)) || isNaN(parseFloat(endPrice))) { alert('价格无效'); return; }
+        
         var period = ensurePeriod(s, p);
-        var t = nowStr();
-        if (period.trendCurrent) {
-          var tr = period.trendCurrent;
-          period.trendHistory.push({ id: uid('t'), startTime: tr.startTime, startPrice: tr.startPrice, endTime: tr.endTime, endPrice: tr.endPrice, mode: tr.mode, setTime: tr.setTime, replaceTime: t });
-        }
-        period.trendCurrent = { id: uid('tcur'), startTime: startTime, startPrice: startPrice, endTime: endTime, endPrice: endPrice, mode: mode, setTime: t };
+        var newTrend = { id: uid('trend'), startTime: startTime, startPrice: startPrice, endTime: endTime, endPrice: endPrice, setTime: nowStr() };
+        if (type === 'support') period.trendSupport = newTrend;
+        else period.trendPressure = newTrend;
         saveState(); renderDetail();
       };
     });
-    box.querySelectorAll('[data-trend-edit]').forEach(function(btn){
+
+    // 删除趋势线
+    box.querySelectorAll('.btnDelTrend').forEach(function(btn){
       btn.onclick = function(){
-        var p = btn.dataset.trendEdit;
-        var line = document.getElementById('trend-edit-' + p);
-        if (line) line.classList.toggle('hidden');
-      };
-    });
-    box.querySelectorAll('[data-trend-cancel]').forEach(function(btn){
-      btn.onclick = function(){
-        var p = btn.dataset.trendCancel;
-        var line = document.getElementById('trend-edit-' + p);
-        if (line) line.classList.add('hidden');
-      };
-    });
-    box.querySelectorAll('[data-trend-save]').forEach(function(btn){
-      btn.onclick = function(){
-        var p = btn.dataset.trendSave;
-        var line = document.getElementById('trend-edit-' + p);
-        var startTime = line.querySelector('.tStartTime').value.trim();
-        var startPrice = line.querySelector('.tStartPrice').value.trim();
-        var endTime = line.querySelector('.tEndTime').value.trim();
-        var endPrice = line.querySelector('.tEndPrice').value.trim();
-        var mode = line.querySelector('.tMode').value;
-        if (!startTime || !endTime || !startPrice || !endPrice) { alert('起点/终点时间和价格都要填'); return; }
-        if (isNaN(parseCompactTime(startTime)) || isNaN(parseCompactTime(endTime)) || parseCompactTime(startTime) === parseCompactTime(endTime)) { alert('时间格式或区间无效，格式如 20251105 10:45'); return; }
-        if (isNaN(parseFloat(startPrice)) || isNaN(parseFloat(endPrice))) { alert('价格无效'); return; }
-        var period = ensurePeriod(s, p);
-        if (!period.trendCurrent) return;
-        period.trendCurrent.startTime = startTime;
-        period.trendCurrent.startPrice = startPrice;
-        period.trendCurrent.endTime = endTime;
-        period.trendCurrent.endPrice = endPrice;
-        period.trendCurrent.mode = mode;
-        saveState(); renderDetail();
-      };
-    });
-    box.querySelectorAll('.btnUseTrendHist').forEach(function(btn){
-      btn.onclick = function(){
+        if(!confirm('确定删除该趋势线？')) return;
         var p = btn.dataset.period;
-        var histId = btn.dataset.histId;
-        useHistoryTrend(s, p, histId);
+        var type = btn.dataset.type;
+        var period = ensurePeriod(s, p);
+        if (type === 'support') period.trendSupport = null;
+        else period.trendPressure = null;
+        saveState(); renderDetail();
       };
     });
   }
@@ -679,34 +566,44 @@
       PERIODS.forEach(function(p){
         var period = s.periods && s.periods[p];
         if (!period) return;
-        var info = distInfo(s, p);
-        var tinfo = trendDistInfo(s, p);
-        if (!info && !tinfo) return;
-        count++;
-        var hot = (info && info.hot) || (tinfo && tinfo.hot);
-        html += '<div class="card '+(hot?'period-card hot':'')+'">';
-        html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(hot?'hot':'')+'">'+p+'分钟</span></div>';
-        if (info) {
+        
+        // 遍历所有箱体
+        period.boxes.forEach(function(b, idx) {
+          var info = boxDistInfo(s, p, b);
+          if (!info) return;
+          count++;
+          html += '<div class="card '+(info.hot?'period-card hot':'')+'">';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(info.hot?'hot':'')+'">'+p+'分钟 箱体'+(idx+1)+'</span></div>';
           html += '<div class="kv"><span>箱体</span><span>上沿 <span class="price-big">'+info.up+'</span> / 下沿 <span class="price-big">'+info.low+'</span></span></div>';
-          
-          if (info.rrInfo) {
-            html += '<div class="kv"><span>盈亏比</span><span class="rr-text '+(info.rrInfo.isBad?'rr-bad':'')+'">'+info.rrInfo.text+'</span></div>';
-          }
+          var rr = getStaticRR(info.up, info.low);
+          if(rr) html += '<div class="kv"><span>盈亏比</span><span class="rr-text '+(rr.isBad?'rr-bad':'')+'">'+rr.text+'</span></div>';
+          html += '<div class="kv"><span>现价 / 距上下沿</span><span>'+info.price+' / '+(info.dUp>=0?'+':'')+info.dUp.toFixed(2)+'% , '+(info.dLow>=0?'+':'')+info.dLow.toFixed(2)+'%</span></div>';
+          if (info.nearUp) html += '<div><span class="tag hot">箱体压力预警</span></div>';
+          if (info.nearLow) html += '<div><span class="tag hot">箱体支撑预警</span></div>';
+          html += '</div>';
+        });
 
-          if (info.hasPrice) {
-            html += '<div class="kv"><span>现价 / 距上下沿</span><span>'+info.price+' / '+(info.dUp>=0?'+':'')+info.dUp.toFixed(2)+'% , '+(info.dLow>=0?'+':'')+info.dLow.toFixed(2)+'%</span></div>';
-            if (info.nearUp) html += '<div><span class="tag hot" style="margin-top:6px; display:inline-block;">箱体压力预警：上沿下方2%内</span></div>';
-            if (info.nearLow) html += '<div><span class="tag hot" style="margin-top:6px; display:inline-block;">箱体支撑预警：下沿上方2%内</span></div>';
-          } else {
-            html += '<div class="muted">未刷新行情或未手动输入现价</div>';
-          }
+        // 支撑线
+        var tinfoS = trendDistInfo(s, p, 'support');
+        if (tinfoS) {
+          count++;
+          html += '<div class="card '+(tinfoS.hot?'period-card hot':'')+'">';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(tinfoS.hot?'hot':'')+'">'+p+'分钟 支撑线</span></div>';
+          html += '<div class="kv"><span>线价 / 距线</span><span>'+tinfoS.line.toFixed(2)+' / '+(tinfoS.d>=0?'+':'')+tinfoS.d.toFixed(2)+'%</span></div>';
+          if (tinfoS.hot) html += '<div><span class="tag hot">买点提醒：逼近支撑线</span></div>';
+          html += '</div>';
         }
-        if (tinfo) {
-          html += '<div class="kv"><span>趋势线</span><span>'+(tinfo.mode==='support'?'支撑线':'压力线')+' 线价 <span class="price-big">'+tinfo.line.toFixed(2)+'</span></span></div>';
-          html += '<div class="kv"><span>现价距线</span><span class="price-big">'+(tinfo.d>=0?'+':'')+tinfo.d.toFixed(2)+'%</span></div>';
-          if (tinfo.near) html += '<div><span class="tag hot" style="margin-top:6px; display:inline-block;">趋势线预警：'+(tinfo.mode==='support'?'线上方2%内':'线下方2%内')+'</span></div>';
+
+        // 压力线
+        var tinfoP = trendDistInfo(s, p, 'pressure');
+        if (tinfoP) {
+          count++;
+          html += '<div class="card '+(tinfoP.hot?'period-card hot':'')+'">';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(tinfoP.hot?'hot':'')+'">'+p+'分钟 压力线</span></div>';
+          html += '<div class="kv"><span>线价 / 距线</span><span>'+tinfoP.line.toFixed(2)+' / '+(tinfoP.d>=0?'+':'')+tinfoP.d.toFixed(2)+'%</span></div>';
+          if (tinfoP.hot) html += '<div><span class="tag hot">卖点提醒：逼近压力线</span></div>';
+          html += '</div>';
         }
-        html += '</div>';
       });
     });
     if (!count) html = '<div class="empty">还没有设置任何当前箱体或趋势线。</div>';
@@ -720,24 +617,18 @@
       PERIODS.forEach(function(p){
         var period = s.periods && s.periods[p];
         if (!period) return;
-        if (period.current) {
-          lines.push(p + '分钟 当前箱体：上沿 ' + period.current.upper + ' / 下沿 ' + period.current.lower + ' / 框定 ' + period.current.setTime);
+        
+        period.boxes.forEach(function(b){
+          lines.push(p + '分钟 箱体：上沿 ' + b.upper + ' / 下沿 ' + b.lower + ' / 框定 ' + b.setTime);
+        });
+        
+        if (period.trendSupport) {
+          var trS = period.trendSupport;
+          lines.push(p + '分钟 支撑线：起点 ' + trS.startTime + ' ' + trS.startPrice + ' / 终点 ' + trS.endTime + ' ' + trS.endPrice + ' / 框定 ' + trS.setTime);
         }
-        if (period.history && period.history.length) {
-          lines.push(p + '分钟 历史箱体：');
-          period.history.forEach(function(h){
-            lines.push('  - 上沿 ' + h.upper + ' / 下沿 ' + h.lower + ' / 框定 ' + h.setTime + ' / 替换 ' + h.replaceTime);
-          });
-        }
-        if (period.trendCurrent) {
-          var tr = period.trendCurrent;
-          lines.push(p + '分钟 当前趋势线：' + (tr.mode==='support'?'支撑':'压力') + ' / 起点 ' + tr.startTime + ' ' + tr.startPrice + ' / 终点 ' + tr.endTime + ' ' + tr.endPrice + ' / 框定 ' + tr.setTime);
-        }
-        if (period.trendHistory && period.trendHistory.length) {
-          lines.push(p + '分钟 历史趋势线：');
-          period.trendHistory.forEach(function(h){
-            lines.push('  - ' + (h.mode==='support'?'支撑':'压力') + ' / 起点 ' + h.startTime + ' ' + h.startPrice + ' / 终点 ' + h.endTime + ' ' + h.endPrice + ' / 框定 ' + h.setTime + ' / 替换 ' + h.replaceTime);
-          });
+        if (period.trendPressure) {
+          var trP = period.trendPressure;
+          lines.push(p + '分钟 压力线：起点 ' + trP.startTime + ' ' + trP.startPrice + ' / 终点 ' + trP.endTime + ' ' + trP.endPrice + ' / 框定 ' + trP.setTime);
         }
       });
       lines.push('');
@@ -748,77 +639,45 @@
   function importBackup(){
     var text = document.getElementById('backupText').value;
     if (!text.trim()) { alert('请先粘贴备份文本'); return; }
-    if (!confirm('导入会覆盖现有股票、箱体和趋势线数据（底仓/做T数量会尽量按代码保留）。继续？')) return;
+    if (!confirm('导入会覆盖现有股票、箱体和趋势线数据。继续？')) return;
     var lines = text.split(/\r?\n/);
     var newStocks = [];
     var cur = null;
-    var curPeriod = null;
-    var inHistory = false;
-    var inTrendHistory = false;
     lines.forEach(function(line){
       line = line.trim();
-      if (!line) { curPeriod = null; inHistory = false; inTrendHistory = false; return; }
+      if (!line) return;
       var mStock = line.match(/^股票：(.+?)（(\d{6})）$/);
       if (mStock) {
         cur = { code: mStock[2], name: mStock[1].trim(), baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
-        PERIODS.forEach(function(p){ cur.periods[p] = { current: null, history: [], trendCurrent: null, trendHistory: [] }; });
+        PERIODS.forEach(function(p){ cur.periods[p] = { boxes: [], trendSupport: null, trendPressure: null }; });
         newStocks.push(cur);
-        curPeriod = null; inHistory = false; inTrendHistory = false;
         return;
       }
-      var mCur = line.match(/^(20|60|180|540)分钟 当前箱体：上沿 ([\d.]+) \/ 下沿 ([\d.]+) \/ 框定 (.+)$/);
-      if (mCur && cur) {
-        var p1 = mCur[1];
-        ensurePeriod(cur, p1).current = { id: uid('cur'), upper: mCur[2], lower: mCur[3], setTime: mCur[4] };
-        curPeriod = p1; inHistory = false; inTrendHistory = false;
+      if (!cur) return;
+      
+      var mBox = line.match(/^(20|60|180|540)分钟 箱体：上沿 ([\d.]+) \/ 下沿 ([\d.]+) \/ 框定 (.+)$/);
+      if (mBox) {
+        var p1 = mBox[1];
+        ensurePeriod(cur, p1).boxes.push({ id: uid('box'), upper: mBox[2], lower: mBox[3], setTime: mBox[4] });
         return;
       }
-      var mHistTitle = line.match(/^(20|60|180|540)分钟 历史箱体：$/);
-      if (mHistTitle && cur) {
-        curPeriod = mHistTitle[1]; inHistory = true; inTrendHistory = false;
+      var mSup = line.match(/^(20|60|180|540)分钟 支撑线：起点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 终点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 框定 (.+)$/);
+      if (mSup) {
+        ensurePeriod(cur, mSup[1]).trendSupport = { id: uid('t'), startTime: mSup[2], startPrice: mSup[3], endTime: mSup[4], endPrice: mSup[5], setTime: mSup[6] };
         return;
       }
-      var mHist = line.match(/^- 上沿 ([\d.]+) \/ 下沿 ([\d.]+) \/ 框定 (.+?) \/ 替换 (.+)$/);
-      if (mHist && cur && curPeriod && inHistory) {
-        ensurePeriod(cur, curPeriod).history.push({ id: uid('h'), upper: mHist[1], lower: mHist[2], setTime: mHist[3], replaceTime: mHist[4] });
-        return;
-      }
-      var mTrendCur = line.match(/^(20|60|180|540)分钟 当前趋势线：(支撑|压力) \/ 起点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 终点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 框定 (.+)$/);
-      if (mTrendCur && cur) {
-        var p2 = mTrendCur[1];
-        ensurePeriod(cur, p2).trendCurrent = {
-          id: uid('tcur'), mode: mTrendCur[2]==='支撑'?'support':'pressure',
-          startTime: mTrendCur[3], startPrice: mTrendCur[4],
-          endTime: mTrendCur[5], endPrice: mTrendCur[6], setTime: mTrendCur[7]
-        };
-        curPeriod = p2; inHistory = false; inTrendHistory = false;
-        return;
-      }
-      var mTrendHistTitle = line.match(/^(20|60|180|540)分钟 历史趋势线：$/);
-      if (mTrendHistTitle && cur) {
-        curPeriod = mTrendHistTitle[1]; inTrendHistory = true; inHistory = false;
-        return;
-      }
-      var mTrendHist = line.match(/^- (支撑|压力) \/ 起点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 终点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 框定 (.+?) \/ 替换 (.+)$/);
-      if (mTrendHist && cur && curPeriod && inTrendHistory) {
-        ensurePeriod(cur, curPeriod).trendHistory.push({
-          id: uid('t'), mode: mTrendHist[1]==='支撑'?'support':'pressure',
-          startTime: mTrendHist[2], startPrice: mTrendHist[3],
-          endTime: mTrendHist[4], endPrice: mTrendHist[5], setTime: mTrendHist[6], replaceTime: mTrendHist[7]
-        });
+      var mPre = line.match(/^(20|60|180|540)分钟 压力线：起点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 终点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 框定 (.+)$/);
+      if (mPre) {
+        ensurePeriod(cur, mPre[1]).trendPressure = { id: uid('t'), startTime: mPre[2], startPrice: mPre[3], endTime: mPre[4], endPrice: mPre[5], setTime: mPre[6] };
         return;
       }
     });
-    if (!newStocks.length) { alert('没有解析到股票数据，请检查备份格式'); return; }
+    if (!newStocks.length) { alert('没有解析到有效数据'); return; }
     if (newStocks.length > 10) newStocks = newStocks.slice(0, 10);
-    newStocks.forEach(function(ns){
-      var old = findStock(ns.code);
-      if (old) { ns.baseQty = old.baseQty; ns.tQty = old.tQty; ns.manualPrice = old.manualPrice; }
-    });
     state.stocks = newStocks;
     saveState();
     renderList(); renderToday();
-    alert('导入完成，共 ' + newStocks.length + ' 只股票');
+    alert('导入完成');
   }
 
   function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -829,7 +688,7 @@
   document.getElementById('btnExport').onclick = exportBackup;
   document.getElementById('btnImport').onclick = importBackup;
   document.getElementById('btnClearAll').onclick = function(){
-    if (confirm('确定清空全部股票、箱体和趋势线数据？')) { state = { stocks: [] }; saveState(); renderList(); renderToday(); document.getElementById('backupText').value=''; closeDetail(); }
+    if (confirm('确定清空全部数据？')) { state = { stocks: [] }; saveState(); renderList(); renderToday(); document.getElementById('backupText').value=''; closeDetail(); }
   };
   document.querySelectorAll('.tabbar button').forEach(function(btn){
     btn.onclick = function(){
