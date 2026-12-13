@@ -46,10 +46,6 @@
   .input-line input.small { width:80px; flex:none; }
   .input-line input.timeInput { width:132px; flex:none; }
   .input-line input.priceInput { width:88px; flex:none; }
-  .edit-line { display:flex; gap:6px; align-items:center; margin-top:6px; flex-wrap:wrap; }
-  .edit-line input { width:80px; border:1px solid #d9d9d9; border-radius:6px; padding:6px 8px; font-size:14px; background:#fff; }
-  .edit-line input.timeInput { width:132px; }
-  .edit-line input.priceInput { width:88px; }
   .sub-block { margin-top:10px; padding-top:8px; border-top:1px dashed #e5e6eb; }
   .sub-title { font-size:13px; font-weight:700; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; }
   .empty { text-align:center; color:#86909c; padding:30px 10px; font-size:14px; }
@@ -69,10 +65,10 @@
 <div id="pageList" class="page">
   <div class="card">
     <div class="row">
-      <input id="addCode" class="name-input" inputmode="numeric" maxlength="6" placeholder="输入6位股票代码，如 600519" style="margin-top:0;">
+      <input id="addCode" class="name-input" inputmode="text" maxlength="30" placeholder="输入股票名称，如 科创50；也可输入 科创50 1B0688" style="margin-top:0;">
       <button class="btn primary" id="btnAdd">添加</button>
     </div>
-    <div class="muted" style="margin-top:6px;">最多10只，代码自动补市场前缀，名称自动获取，失败可手动补。</div>
+    <div class="muted" style="margin-top:6px;">最多10只。只输入名称时手动填现价；名称后跟代码（如 科创50 1B0688）可尝试自动拉行情。</div>
   </div>
   <div class="card" id="stockList"></div>
 </div>
@@ -85,7 +81,7 @@
 </div>
 
 <div id="pageBackup" class="page hidden">
-  <div class="notice">备份包含股票名称、各级别所有箱体和支撑/压力趋势线。导出后复制到备忘录；导入时粘贴文本。</div>
+  <div class="notice">备份包含股票名称、代码、各级别所有箱体和支撑/压力趋势线。导出后复制到备忘录；导入时粘贴文本。</div>
   <div class="card">
     <div class="row between" style="margin-bottom:8px;">
       <strong>备份文本</strong>
@@ -110,14 +106,12 @@
   'use strict';
 
   var PERIODS = ['20', '60', '180', '540'];
-  var STORAGE_KEY = 'stock_box_radar_v12'; // 最新版本，支持多箱体和双趋势线
-  
+  var STORAGE_KEY = 'stock_box_radar_v12';
+
   function loadState(){
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
       if (raw) return migrate(JSON.parse(raw));
-      
-      // 自动找回并升级旧版数据
       var oldKeys = ['stock_box_radar_v11', 'stock_box_radar_v10', 'stock_box_radar_v9', 'stock_box_radar_v8', 'stock_box_radar_v7', 'stock_box_radar_v6', 'stock_box_radar_v5'];
       for (var i=0; i<oldKeys.length; i++) {
         var oldRaw = localStorage.getItem(oldKeys[i]);
@@ -132,24 +126,23 @@
   }
 
   var state = loadState();
-  var currentStockCode = null;
+  var currentStockKey = null;
 
-  // 修复重点：保留 old.boxes，兼容旧版 current/history，并给缺失 id 的箱体补 id。
   function migrate(st){
     if (!st || !st.stocks) return { stocks: [] };
     st.stocks.forEach(function(s){
+      if (!s.name) s.name = s.code || '';
+      if (s.code == null) s.code = '';
       if (!s.periods) s.periods = {};
       PERIODS.forEach(function(p){
         var old = s.periods[p] || {};
         var boxes = [];
         var seen = {};
-
         function ensureBoxId(b){
           if (!b || typeof b !== 'object') return null;
           if (!b.id) b.id = uid('box');
           return b;
         }
-
         function addBox(b){
           b = ensureBoxId(b);
           if (!b) return;
@@ -157,18 +150,12 @@
           if (b.id) seen[b.id] = true;
           boxes.push(b);
         }
-
-        // 当前版本保存的箱体数组，必须保留
         if (Array.isArray(old.boxes)) old.boxes.forEach(addBox);
-
-        // 兼容更早版本的 current / history 字段
         addBox(old.current);
         if (Array.isArray(old.history)) old.history.forEach(addBox);
 
-        // 趋势线：优先保留当前版本字段，再兼容旧版 trendCurrent / trendHistory
         var trendSupport = old.trendSupport || null;
         var trendPressure = old.trendPressure || null;
-
         if (old.trendCurrent) {
           if (old.trendCurrent.mode === 'support' && !trendSupport) trendSupport = old.trendCurrent;
           else if (old.trendCurrent.mode === 'pressure' && !trendPressure) trendPressure = old.trendCurrent;
@@ -180,12 +167,7 @@
             else if (h.mode === 'pressure' && !trendPressure) trendPressure = h;
           });
         }
-
-        s.periods[p] = {
-          boxes: boxes,
-          trendSupport: trendSupport,
-          trendPressure: trendPressure
-        };
+        s.periods[p] = { boxes: boxes, trendSupport: trendSupport, trendPressure: trendPressure };
       });
     });
     return st;
@@ -200,34 +182,87 @@
     return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
   }
   function uid(prefix){ return (prefix || 'id') + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7); }
+
+  function keyOf(s){ return s.code || s.name; }
+
+  function findStock(key){
+    if (!key) return null;
+    var k = String(key).toUpperCase();
+    return state.stocks.find(function(s){
+      return String(keyOf(s)).toUpperCase() === k || String(s.name||'').toUpperCase() === k || String(s.code||'').toUpperCase() === k;
+    });
+  }
+
   function prefixOf(code){
-    if (/^[69]/.test(code)) return 'sh';
-    if (/^[03]/.test(code)) return 'sz';
-    if (/^[48]/.test(code)) return 'bj';
+    code = String(code||'').trim();
+    var m = code.match(/^(sh|sz|bj)/i);
+    if (m) return m[1].toLowerCase();
+    if (/^\d{6}$/.test(code)) {
+      if (/^[69]/.test(code)) return 'sh';
+      if (/^[03]/.test(code)) return 'sz';
+      if (/^[48]/.test(code)) return 'bj';
+      return 'sh';
+    }
     return 'sh';
   }
-  function fullCode(code){ return prefixOf(code) + code; }
-  function findStock(code){ return state.stocks.find(function(s){ return s.code === code; }); }
+
+  function fullCode(code){
+    code = String(code||'').trim();
+    var m = code.match(/^(sh|sz|bj)/i);
+    if (m) return m[1].toLowerCase() + code.slice(2);
+    return prefixOf(code) + code;
+  }
+
   function ensurePeriod(stock, p){
     if (!stock.periods) stock.periods = {};
     if (!stock.periods[p]) stock.periods[p] = { boxes: [], trendSupport: null, trendPressure: null };
     if (!stock.periods[p].boxes) stock.periods[p].boxes = [];
     return stock.periods[p];
   }
-  function addStock(code){
-    code = (code||'').trim();
-    if (!/^\d{6}$/.test(code)) { alert('请输入6位数字代码'); return; }
+
+  // 解析输入：支持“名称”、“名称 代码”、“纯代码”
+  function parseStockInput(input){
+    input = String(input||'').trim();
+    if (!input) return null;
+    var parts = input.split(/\s+/);
+    var codePattern = /^(SH|SZ|BJ)?[A-Z0-9]{4,10}$/i;
+    if (parts.length >= 2 && codePattern.test(parts[parts.length-1])) {
+      var code = parts.pop().toUpperCase();
+      var name = parts.join(' ').trim();
+      return { name: name || code, code: code };
+    }
+    if (codePattern.test(input)) {
+      return { name: input.toUpperCase(), code: input.toUpperCase() };
+    }
+    return { name: input, code: '' };
+  }
+
+  function addStock(input){
+    var parsed = parseStockInput(input);
+    if (!parsed) { alert('请输入股票名称'); return; }
+    var name = parsed.name, code = parsed.code;
+    if (!name) { alert('请输入股票名称'); return; }
     if (state.stocks.length >= 10) { alert('最多10只'); return; }
-    if (findStock(code)) { alert('已在自选中'); return; }
-    var s = { code: code, name: code, baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
+
+    var exists = state.stocks.some(function(s){
+      if (code && s.code && s.code.toUpperCase() === code.toUpperCase()) return true;
+      if (String(s.name||'').toUpperCase() === name.toUpperCase()) return true;
+      if (String(keyOf(s)).toUpperCase() === (code || name).toUpperCase()) return true;
+      return false;
+    });
+    if (exists) { alert('已在自选中'); return; }
+
+    var s = { name: name, code: code, baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
     PERIODS.forEach(function(p){ s.periods[p] = { boxes: [], trendSupport: null, trendPressure: null }; });
     state.stocks.push(s);
     saveState();
     renderList();
-    fetchName(code);
+    if (code) fetchName(code);
   }
+
   function fetchName(code){
-    var s = findStock(code); if (!s) return;
+    var s = state.stocks.find(function(x){ return x.code && x.code.toUpperCase() === code.toUpperCase(); });
+    if (!s) return;
     var fc = fullCode(code);
     var script = document.createElement('script');
     script.charset = 'gbk';
@@ -237,7 +272,12 @@
         var v = window['v_' + fc];
         if (v) {
           var parts = v.split('~');
-          if (parts[1]) { s.name = parts[1]; saveState(); renderList(); if (currentStockCode === code) renderDetail(); }
+          if (parts[1]) {
+            // 只有名称原本等于代码时才自动替换，保留用户手输名称
+            if (s.name === s.code || !s.name) s.name = parts[1];
+            saveState(); renderList();
+            if (currentStockKey && keyOf(s) === currentStockKey) renderDetail();
+          }
         }
       } catch(e) {}
       script.remove();
@@ -245,8 +285,11 @@
     script.onerror = function(){ script.remove(); };
     document.body.appendChild(script);
   }
+
   function refreshPrice(code, cb){
-    var s = findStock(code); if (!s) { cb && cb(); return; }
+    if (!code) { cb && cb(); return; }
+    var s = state.stocks.find(function(x){ return x.code && x.code.toUpperCase() === code.toUpperCase(); });
+    if (!s) { cb && cb(); return; }
     var fc = fullCode(code);
     var script = document.createElement('script');
     script.charset = 'gbk';
@@ -259,7 +302,7 @@
           var price = parseFloat(parts[3]);
           if (!isNaN(price) && price > 0) {
             s.currentPrice = price;
-            if (!s.name || s.name === code) { if (parts[1]) s.name = parts[1]; }
+            if ((!s.name || s.name === s.code) && parts[1]) s.name = parts[1];
             saveState();
           }
         }
@@ -270,14 +313,17 @@
     script.onerror = function(){ script.remove(); cb && cb(); };
     document.body.appendChild(script);
   }
+
   function refreshAll(cb){
     var i = 0;
     function next(){
-      if (i >= state.stocks.length) { saveState(); renderList(); if (currentStockCode) renderDetail(); renderToday(); cb && cb(); return; }
-      refreshPrice(state.stocks[i].code, function(){ i++; next(); });
+      if (i >= state.stocks.length) { saveState(); renderList(); if (currentStockKey) renderDetail(); renderToday(); cb && cb(); return; }
+      var s = state.stocks[i];
+      refreshPrice(s.code, function(){ i++; next(); });
     }
     next();
   }
+
   function priceOf(s){
     if (s.currentPrice != null) return s.currentPrice;
     if (s.manualPrice != null && s.manualPrice !== '') return parseFloat(s.manualPrice);
@@ -294,6 +340,7 @@
     var t = new Date(y, mo, d, h, mi).getTime();
     return isNaN(t) ? NaN : t;
   }
+
   function trendLinePrice(tr, atTime){
     var t1 = parseCompactTime(tr.startTime), t2 = parseCompactTime(tr.endTime);
     if (isNaN(t1) || isNaN(t2) || t2 === t1) return NaN;
@@ -302,33 +349,23 @@
     var slope = (p2 - p1) / (t2 - t1);
     return p1 + slope * (atTime - t1);
   }
-  
-  // 趋势线预警计算
+
   function trendDistInfo(s, p, type) {
     var period = s.periods && s.periods[p];
     if (!period) return null;
     var tr = type === 'support' ? period.trendSupport : period.trendPressure;
     if (!tr) return null;
-    
     var price = priceOf(s);
     if (price == null || isNaN(price)) return null;
     var line = trendLinePrice(tr, Date.now());
     if (isNaN(line)) return null;
     var d = (price - line) / line * 100;
-    
     var near = false;
-    if (type === 'support') {
-      // 支撑线，买点，线上方 0~2% 提醒
-      near = price >= line && price <= line * 1.02;
-    } else {
-      // 压力线，卖点，线下方 0~2% 提醒
-      near = price <= line && price >= line * 0.98;
-    }
-    
+    if (type === 'support') near = price >= line && price <= line * 1.02;
+    else near = price <= line && price >= line * 0.98;
     return { price: price, line: line, d: d, near: near, type: type, hot: near };
   }
 
-  // 箱体盈亏比计算（下沿*0.97止损）
   function getStaticRR(upper, lower) {
     var u = parseFloat(upper);
     var l = parseFloat(lower);
@@ -337,55 +374,57 @@
     var profitSpace = u - l;
     var lossSpace = l - stopPriceVal;
     var rr = profitSpace / lossSpace;
-    var rrBad = rr < 2;
-    return { 
-      text: rr.toFixed(2) + ' : 1', 
-      isBad: rrBad, 
-      stopPriceStr: stopPriceVal.toFixed(3),
-      profitSpaceStr: profitSpace.toFixed(3),
-      lossSpaceStr: lossSpace.toFixed(4)
-    };
+    return { text: rr.toFixed(2) + ' : 1', isBad: rr < 2, stopPriceStr: stopPriceVal.toFixed(3) };
   }
 
-  // 所有箱体的距离预警
   function boxDistInfo(s, p, box) {
     var price = priceOf(s);
     if (price == null || isNaN(price)) return null;
     var up = parseFloat(box.upper);
     var low = parseFloat(box.lower);
     if (isNaN(up) || isNaN(low)) return null;
-    
     var dUp = (price - up) / up * 100;
     var dLow = (price - low) / low * 100;
     var nearUp = price <= up && price >= up * 0.98;
     var nearLow = price >= low && price <= low * 1.02;
-    
-    return { 
-        price: price, up: up, low: low, 
-        dUp: dUp, dLow: dLow, nearUp: nearUp, nearLow: nearLow, 
-        hot: nearUp || nearLow 
-    };
+    return { price: price, up: up, low: low, dUp: dUp, dLow: dLow, nearUp: nearUp, nearLow: nearLow, hot: nearUp || nearLow };
   }
 
   function renderList(){
     var box = document.getElementById('stockList');
-    if (!state.stocks.length) { box.innerHTML = '<div class="empty">还没有自选股，先输入6位代码添加。</div>'; return; }
+    if (!state.stocks.length) { box.innerHTML = '<div class="empty">还没有自选股，先输入股票名称添加。</div>'; return; }
     var html = '';
     state.stocks.forEach(function(s){
       var price = priceOf(s);
-      html += '<div class="stock-item" data-code="'+s.code+'">' +
-        '<div><div class="stock-name">'+escapeHtml(s.name)+'<span class="stock-code">'+s.code+'</span></div>' +
+      var key = keyOf(s);
+      html += '<div class="stock-item" data-key="'+escapeAttr(key)+'">' +
+        '<div><div class="stock-name">'+escapeHtml(s.name)+'<span class="stock-code">'+(s.code||'无代码')+'</span></div>' +
         '<div class="muted">现价：'+(price==null?'未刷新':price)+'</div></div>' +
-        '<button class="btn plain btn-open">查看</button></div>';
+        '<div style="display:flex;gap:6px;">' +
+        '<button class="btn plain btn-open">查看</button>' +
+        '<button class="btn danger small-btn btn-del-stock">删除</button>' +
+        '</div></div>';
     });
     box.innerHTML = html;
     box.querySelectorAll('.btn-open').forEach(function(btn){
-      btn.onclick = function(){ var code = btn.closest('.stock-item').dataset.code; openDetail(code); };
+      btn.onclick = function(){ openDetail(btn.closest('.stock-item').dataset.key); };
+    });
+    box.querySelectorAll('.btn-del-stock').forEach(function(btn){
+      btn.onclick = function(){
+        var key = btn.closest('.stock-item').dataset.key;
+        var s = findStock(key);
+        if (!s) return;
+        if (!confirm('确定删除「' + s.name + '」及其所有箱体和趋势线？')) return;
+        state.stocks = state.stocks.filter(function(x){ return x !== s; });
+        saveState();
+        if (currentStockKey === key) closeDetail();
+        renderList(); renderToday();
+      };
     });
   }
 
-  function openDetail(code){
-    currentStockCode = code;
+  function openDetail(key){
+    currentStockKey = key;
     document.getElementById('pageList').classList.add('hidden');
     document.getElementById('pageListToday').classList.add('hidden');
     document.getElementById('pageBackup').classList.add('hidden');
@@ -393,8 +432,9 @@
     document.getElementById('pageTitle').textContent = '股票详情';
     renderDetail();
   }
+
   function closeDetail(){
-    currentStockCode = null;
+    currentStockKey = null;
     document.getElementById('pageDetail').classList.add('hidden');
     document.getElementById('pageList').classList.remove('hidden');
     document.getElementById('pageTitle').textContent = '自选股';
@@ -402,13 +442,14 @@
   }
 
   function renderDetail(){
-    var s = findStock(currentStockCode); if (!s) { closeDetail(); return; }
+    var s = findStock(currentStockKey); if (!s) { closeDetail(); return; }
     var box = document.getElementById('pageDetail');
     var price = priceOf(s);
     var html = '<button class="btn plain" id="btnBack" style="margin-bottom:10px;">← 返回自选</button>';
     html += '<div class="card">';
-    html += '<div class="row between"><strong>'+escapeHtml(s.name)+'</strong><span class="muted">'+s.code+'</span></div>';
-    html += '<div class="name-input-row" style="margin-top:8px;">名称手动补：<input class="name-input" id="nameInput" value="'+escapeAttr(s.name)+'"></div>';
+    html += '<div class="row between"><strong>'+escapeHtml(s.name)+'</strong><span class="muted">'+(s.code||'无代码')+'</span></div>';
+    html += '<div class="name-input-row" style="margin-top:8px;">名称：<input class="name-input" id="nameInput" value="'+escapeAttr(s.name)+'"></div>';
+    html += '<div class="name-input-row" style="margin-top:6px;">代码（可选）：<input class="name-input" id="codeInput" value="'+escapeAttr(s.code)+'" placeholder="如 588000 或 1B0688"></div>';
     html += '<div class="input-line"><span class="muted">底仓数量</span><input class="small" id="baseQty" value="'+escapeAttr(s.baseQty)+'" inputmode="numeric"><span class="muted">做T数量</span><input class="small" id="tQty" value="'+escapeAttr(s.tQty)+'" inputmode="numeric"></div>';
     html += '<div class="input-line"><span class="muted">手动现价</span><input class="small" id="manualPrice" value="'+escapeAttr(s.manualPrice==null?'':s.manualPrice)+'" inputmode="decimal"><button class="btn" id="btnSaveManual">保存</button></div>';
     html += '<div class="muted" style="margin-top:6px;">当前现价：'+(price==null?'未刷新/未手动输入':price)+'</div>';
@@ -417,8 +458,6 @@
     PERIODS.forEach(function(p){
       var period = ensurePeriod(s, p);
       var isHot = false;
-      
-      // 检查当前周期有没有触发预警的
       if (period.trendSupport) { var ti = trendDistInfo(s, p, 'support'); if (ti && ti.hot) isHot = true; }
       if (period.trendPressure) { var ti2 = trendDistInfo(s, p, 'pressure'); if (ti2 && ti2.hot) isHot = true; }
       period.boxes.forEach(function(b){ var bi = boxDistInfo(s, p, b); if (bi && bi.hot) isHot = true; });
@@ -426,7 +465,6 @@
       html += '<div class="period-card '+(isHot?'hot':'')+'">';
       html += '<div class="period-title"><strong>'+p+'分钟</strong>'+(isHot?'<span class="tag hot">进入预警区</span>':'<span class="tag">'+(period.boxes.length||period.trendSupport||period.trendPressure?'生效中':'未设置')+'</span>')+'</div>';
 
-      // === 箱体区 ===
       html += '<div class="sub-title">水平箱体（可建多个）</div>';
       if (period.boxes.length > 0) {
         period.boxes.forEach(function(b, idx){
@@ -435,11 +473,7 @@
           html += '<div class="box-item '+(info&&info.hot?'hot':'')+'">';
           html += '<div class="row between"><strong>箱体 '+(idx+1)+'</strong><button class="btn danger small-btn btnDelBox" data-box-id="'+b.id+'">删除</button></div>';
           html += '<div class="kv"><span>上沿 / 下沿</span><span class="price-big '+(info&&info.nearUp?'warn':'')+'">'+b.upper+'</span> / <span class="price-big '+(info&&info.nearLow?'warn':'')+'">'+b.lower+'</span></div>';
-          
-          if (rrInfo) {
-            html += '<div class="kv"><span>盈亏比 (止损'+rrInfo.stopPriceStr+')</span><span class="rr-text '+(rrInfo.isBad?'rr-bad':'')+'">'+rrInfo.text+'</span></div>';
-          }
-          
+          if (rrInfo) html += '<div class="kv"><span>盈亏比 (止损'+rrInfo.stopPriceStr+')</span><span class="rr-text '+(rrInfo.isBad?'rr-bad':'')+'">'+rrInfo.text+'</span></div>';
           if (info) {
             html += '<div class="kv"><span>距上沿 / 距下沿</span><span class="price-big">'+(info.dUp>=0?'+':'')+info.dUp.toFixed(2)+'% / '+(info.dLow>=0?'+':'')+info.dLow.toFixed(2)+'%</span></div>';
             if (info.nearUp) html += '<div><span class="tag hot">压力预警</span></div>';
@@ -455,7 +489,6 @@
       }
       html += '<div class="input-line"><span class="muted">新箱体上沿</span><input class="small upInput" inputmode="decimal" placeholder="上沿价"><span class="muted">下沿</span><input class="small lowInput" inputmode="decimal" placeholder="下沿价"><button class="btn primary btnAddBox" data-period="'+p+'">新建箱体</button></div>';
 
-      // === 支撑线区 ===
       html += '<div class="sub-block"><div class="sub-title" style="color:#00b42a;">↗ 支撑趋势线 (找买点)</div>';
       if (period.trendSupport) {
         var trS = period.trendSupport;
@@ -480,7 +513,6 @@
         '</div>';
       html += '</div>';
 
-      // === 压力线区 ===
       html += '<div class="sub-block"><div class="sub-title" style="color:#f53f3f;">↘ 压力趋势线 (找卖点)</div>';
       if (period.trendPressure) {
         var trP = period.trendPressure;
@@ -505,12 +537,22 @@
         '</div>';
       html += '</div>';
 
-      html += '</div>'; // end period card
+      html += '</div>';
     });
     box.innerHTML = html;
 
     document.getElementById('btnBack').onclick = closeDetail;
-    document.getElementById('nameInput').onchange = function(){ s.name = this.value.trim() || s.code; saveState(); renderDetail(); };
+    document.getElementById('nameInput').onchange = function(){
+      var v = this.value.trim();
+      if (!v) { alert('名称不能为空'); return; }
+      s.name = v; saveState(); renderList(); renderDetail();
+    };
+    document.getElementById('codeInput').onchange = function(){
+      var v = this.value.trim().toUpperCase();
+      if (v && !/^(SH|SZ|BJ)?[A-Z0-9]{4,10}$/i.test(v)) { alert('代码格式不合法'); return; }
+      s.code = v; saveState(); renderList(); renderDetail();
+      if (v) fetchName(v);
+    };
     document.getElementById('baseQty').onchange = function(){ s.baseQty = this.value.trim(); saveState(); };
     document.getElementById('tQty').onchange = function(){ s.tQty = this.value.trim(); saveState(); };
     document.getElementById('btnSaveManual').onclick = function(){
@@ -518,8 +560,7 @@
       s.manualPrice = v === '' ? null : v;
       saveState(); renderDetail();
     };
-    
-    // 新建箱体
+
     box.querySelectorAll('.btnAddBox').forEach(function(btn){
       btn.onclick = function(){
         var p = btn.dataset.period;
@@ -533,8 +574,7 @@
         saveState(); renderDetail();
       };
     });
-    
-    // 删除箱体
+
     box.querySelectorAll('.btnDelBox').forEach(function(btn){
       btn.onclick = function(){
         if(!confirm('确定删除该箱体？')) return;
@@ -546,7 +586,6 @@
       };
     });
 
-    // 设置趋势线
     box.querySelectorAll('.btnSetTrend').forEach(function(btn){
       btn.onclick = function(){
         var p = btn.dataset.period;
@@ -556,12 +595,10 @@
         var startPrice = wrap.querySelector('.tStartPrice').value.trim();
         var endTime = wrap.querySelector('.tEndTime').value.trim();
         var endPrice = wrap.querySelector('.tEndPrice').value.trim();
-        
         if (!startTime || !endTime || !startPrice || !endPrice) { alert('起点/终点时间和价格都要填'); return; }
         if (isNaN(parseCompactTime(startTime)) || isNaN(parseCompactTime(endTime))) { alert('时间格式请用 20251105 10:45'); return; }
         if (parseCompactTime(startTime) === parseCompactTime(endTime)) { alert('起点和终点时间不能相同'); return; }
         if (isNaN(parseFloat(startPrice)) || isNaN(parseFloat(endPrice))) { alert('价格无效'); return; }
-        
         var period = ensurePeriod(s, p);
         var newTrend = { id: uid('trend'), startTime: startTime, startPrice: startPrice, endTime: endTime, endPrice: endPrice, setTime: nowStr() };
         if (type === 'support') period.trendSupport = newTrend;
@@ -570,7 +607,6 @@
       };
     });
 
-    // 删除趋势线
     box.querySelectorAll('.btnDelTrend').forEach(function(btn){
       btn.onclick = function(){
         if(!confirm('确定删除该趋势线？')) return;
@@ -592,14 +628,13 @@
       PERIODS.forEach(function(p){
         var period = s.periods && s.periods[p];
         if (!period) return;
-        
-        // 遍历所有箱体
+
         period.boxes.forEach(function(b, idx) {
           var info = boxDistInfo(s, p, b);
           if (!info) return;
           count++;
           html += '<div class="card '+(info.hot?'period-card hot':'')+'">';
-          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(info.hot?'hot':'')+'">'+p+'分钟 箱体'+(idx+1)+'</span></div>';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+(s.code||'')+'</span></strong><span class="tag '+(info.hot?'hot':'')+'">'+p+'分钟 箱体'+(idx+1)+'</span></div>';
           html += '<div class="kv"><span>箱体</span><span>上沿 <span class="price-big">'+info.up+'</span> / 下沿 <span class="price-big">'+info.low+'</span></span></div>';
           var rr = getStaticRR(info.up, info.low);
           if(rr) html += '<div class="kv"><span>盈亏比</span><span class="rr-text '+(rr.isBad?'rr-bad':'')+'">'+rr.text+'</span></div>';
@@ -609,23 +644,21 @@
           html += '</div>';
         });
 
-        // 支撑线
         var tinfoS = trendDistInfo(s, p, 'support');
         if (tinfoS) {
           count++;
           html += '<div class="card '+(tinfoS.hot?'period-card hot':'')+'">';
-          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(tinfoS.hot?'hot':'')+'">'+p+'分钟 支撑线</span></div>';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+(s.code||'')+'</span></strong><span class="tag '+(tinfoS.hot?'hot':'')+'">'+p+'分钟 支撑线</span></div>';
           html += '<div class="kv"><span>线价 / 距线</span><span>'+tinfoS.line.toFixed(2)+' / '+(tinfoS.d>=0?'+':'')+tinfoS.d.toFixed(2)+'%</span></div>';
           if (tinfoS.hot) html += '<div><span class="tag hot">买点提醒：逼近支撑线</span></div>';
           html += '</div>';
         }
 
-        // 压力线
         var tinfoP = trendDistInfo(s, p, 'pressure');
         if (tinfoP) {
           count++;
           html += '<div class="card '+(tinfoP.hot?'period-card hot':'')+'">';
-          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+s.code+'</span></strong><span class="tag '+(tinfoP.hot?'hot':'')+'">'+p+'分钟 压力线</span></div>';
+          html += '<div class="row between"><strong>'+escapeHtml(s.name)+' <span class="muted">'+(s.code||'')+'</span></strong><span class="tag '+(tinfoP.hot?'hot':'')+'">'+p+'分钟 压力线</span></div>';
           html += '<div class="kv"><span>线价 / 距线</span><span>'+tinfoP.line.toFixed(2)+' / '+(tinfoP.d>=0?'+':'')+tinfoP.d.toFixed(2)+'%</span></div>';
           if (tinfoP.hot) html += '<div><span class="tag hot">卖点提醒：逼近压力线</span></div>';
           html += '</div>';
@@ -639,15 +672,13 @@
   function exportBackup(){
     var lines = [];
     state.stocks.forEach(function(s){
-      lines.push('股票：' + s.name + '（' + s.code + '）');
+      lines.push('股票：' + s.name + '（' + (s.code||'') + '）');
       PERIODS.forEach(function(p){
         var period = s.periods && s.periods[p];
         if (!period) return;
-        
         period.boxes.forEach(function(b){
           lines.push(p + '分钟 箱体：上沿 ' + b.upper + ' / 下沿 ' + b.lower + ' / 框定 ' + b.setTime);
         });
-        
         if (period.trendSupport) {
           var trS = period.trendSupport;
           lines.push(p + '分钟 支撑线：起点 ' + trS.startTime + ' ' + trS.startPrice + ' / 终点 ' + trS.endTime + ' ' + trS.endPrice + ' / 框定 ' + trS.setTime);
@@ -672,19 +703,21 @@
     lines.forEach(function(line){
       line = line.trim();
       if (!line) return;
-      var mStock = line.match(/^股票：(.+?)（(\d{6})）$/);
+
+      var mStock = line.match(/^股票：(.+?)（([A-Za-z0-9]{0,10})）$/);
       if (mStock) {
-        cur = { code: mStock[2], name: mStock[1].trim(), baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
+        var code = (mStock[2] || '').toUpperCase();
+        var name = mStock[1].trim() || code;
+        cur = { name: name, code: code, baseQty: '', tQty: '', currentPrice: null, manualPrice: null, periods: {} };
         PERIODS.forEach(function(p){ cur.periods[p] = { boxes: [], trendSupport: null, trendPressure: null }; });
         newStocks.push(cur);
         return;
       }
       if (!cur) return;
-      
+
       var mBox = line.match(/^(20|60|180|540)分钟 箱体：上沿 ([\d.]+) \/ 下沿 ([\d.]+) \/ 框定 (.+)$/);
       if (mBox) {
-        var p1 = mBox[1];
-        ensurePeriod(cur, p1).boxes.push({ id: uid('box'), upper: mBox[2], lower: mBox[3], setTime: mBox[4] });
+        ensurePeriod(cur, mBox[1]).boxes.push({ id: uid('box'), upper: mBox[2], lower: mBox[3], setTime: mBox[4] });
         return;
       }
       var mSup = line.match(/^(20|60|180|540)分钟 支撑线：起点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 终点 (\d{8} \d{1,2}:?\d{2}) ([\d.]+) \/ 框定 (.+)$/);
