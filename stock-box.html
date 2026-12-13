@@ -134,37 +134,63 @@
   var state = loadState();
   var currentStockCode = null;
 
+  // 修复重点：保留 old.boxes，兼容旧版 current/history，并给缺失 id 的箱体补 id。
   function migrate(st){
     if (!st || !st.stocks) return { stocks: [] };
     st.stocks.forEach(function(s){
       if (!s.periods) s.periods = {};
       PERIODS.forEach(function(p){
         var old = s.periods[p] || {};
-        var newP = {
-          boxes: [], // 支持多个生效箱体
-          trendSupport: null, // 独立支撑线
-          trendPressure: null // 独立压力线
-        };
-        
-        // 迁移旧版箱体
-        if (old.current) newP.boxes.push(old.current);
-        if (old.history) old.history.forEach(function(h){ newP.boxes.push(h); });
-        // 兼容旧版 trends
+        var boxes = [];
+        var seen = {};
+
+        function ensureBoxId(b){
+          if (!b || typeof b !== 'object') return null;
+          if (!b.id) b.id = uid('box');
+          return b;
+        }
+
+        function addBox(b){
+          b = ensureBoxId(b);
+          if (!b) return;
+          if (b.id && seen[b.id]) return;
+          if (b.id) seen[b.id] = true;
+          boxes.push(b);
+        }
+
+        // 当前版本保存的箱体数组，必须保留
+        if (Array.isArray(old.boxes)) old.boxes.forEach(addBox);
+
+        // 兼容更早版本的 current / history 字段
+        addBox(old.current);
+        if (Array.isArray(old.history)) old.history.forEach(addBox);
+
+        // 趋势线：优先保留当前版本字段，再兼容旧版 trendCurrent / trendHistory
+        var trendSupport = old.trendSupport || null;
+        var trendPressure = old.trendPressure || null;
+
         if (old.trendCurrent) {
-          if (old.trendCurrent.mode === 'support') newP.trendSupport = old.trendCurrent;
-          else newP.trendPressure = old.trendCurrent;
+          if (old.trendCurrent.mode === 'support' && !trendSupport) trendSupport = old.trendCurrent;
+          else if (old.trendCurrent.mode === 'pressure' && !trendPressure) trendPressure = old.trendCurrent;
         }
-        if (old.trendHistory) {
-           old.trendHistory.forEach(function(h){ 
-             if(h.mode==='support' && !newP.trendSupport) newP.trendSupport = h; 
-             else if(h.mode==='pressure' && !newP.trendPressure) newP.trendPressure = h;
-           });
+        if (Array.isArray(old.trendHistory)) {
+          old.trendHistory.forEach(function(h){
+            if (!h) return;
+            if (h.mode === 'support' && !trendSupport) trendSupport = h;
+            else if (h.mode === 'pressure' && !trendPressure) trendPressure = h;
+          });
         }
-        s.periods[p] = newP;
+
+        s.periods[p] = {
+          boxes: boxes,
+          trendSupport: trendSupport,
+          trendPressure: trendPressure
+        };
       });
     });
     return st;
   }
+
   function saveState(){
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) { alert('本地存储失败，可能是隐私模式或空间不足'); }
   }
